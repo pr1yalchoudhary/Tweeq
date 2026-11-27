@@ -249,3 +249,6 @@ The approved HIG-inspired arrangement uses original presentation components: ful
 ## Current frontend structure
 
 The latest redesign supersedes the earlier two-column HIG layout: compact upload, stacked brand/tagline with New Recording/Export, prominent recording, selection-first editing, Generate Preview, and one preview/comparison section. Change Delivery shows Your words and simple tone chips first; More options holds language, translations and effects. User-facing comparison labels are Original / Edited, while API values remain original/current. See `COMPLETE_UI_REDESIGN.md` for the exact palette, changed files, tests and explicit screenshot-verification limitation.
+
+##AWS Off Campus
+Verification Code: Y6UX5P
