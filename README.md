@@ -249,3 +249,133 @@ The approved HIG-inspired arrangement uses original presentation components: ful
 ## Current frontend structure
 
 The latest redesign supersedes the earlier two-column HIG layout: compact upload, stacked brand/tagline with New Recording/Export, prominent recording, selection-first editing, Generate Preview, and one preview/comparison section. Change Delivery shows Your words and simple tone chips first; More options holds language, translations and effects. User-facing comparison labels are Original / Edited, while API values remain original/current. See `COMPLETE_UI_REDESIGN.md` for the exact palette, changed files, tests and explicit screenshot-verification limitation.
+## Authenticated owner access
+
+Owner mode is independent of `AI_ACCESS_MODE`. Keep `AI_ACCESS_MODE=public` and
+all public quotas, switches, IP settings and Redis keys unchanged.
+
+### Diagnosis (December 5, 2026)
+
+A fresh `POST /api/public/session` on the deployed backend returned HTTP 429 with
+`Demo limit reached. You've used your available AI edits.` At that endpoint this
+message specifically identifies the **network/IP allowance** branch. The global
+limit has different wording. Clearing browser storage does not fix this network
+block. An existing browser may also have exhausted its visitor allowance.
+
+Production successfully evaluated the Redis guard. Separately, the local
+`backend/.env` Upstash credentials returned HTTP 401 during read-only inspection,
+so exact production counters could not be read locally. Do not overwrite working
+Render credentials with stale local credentials. No counters were reset and no
+Fish Audio calls were made.
+
+### Authentication and spending
+
+- The backend verifies a high-entropy owner bearer token against
+  `OWNER_ACCESS_TOKEN_SHA256` on every owner request. `?owner=1` only shows the
+  login panel and is not authorization. Invalid owner credentials never fall back
+  to public authorization.
+- Enter the raw token at runtime, never in Git, URLs, chat, frontend code or
+  Vercel environment variables. The browser retains it only in memory, clearing
+  it on logout or reload. Render stores only its SHA-256 verifier.
+- Owner accounting uses separate persistent `tweeq:{owner-v1}:*` Redis keys.
+  Public keys remain `tweeq:{public-v1}:*`. Owner authentication bypasses public
+  visitor/network/global quotas, but not its own estimated spending cap.
+- Every voice setup, status check, transcription and generation reserves cost
+  atomically before sending the provider request. Failures/interruptions retain
+  the debit. Apply, playback, Undo/Redo and export do not reserve AI spending.
+  Owner TTS has no automatic retries.
+- Defaults: $1 owner estimated cap, concurrency 1, at least $0.20 reserved per
+  provider attempt. Together with the existing $2 public cap this gives a $3
+  combined estimated ceiling in public mode. To keep the combined maximum at
+  $4, the owner cap must not exceed $2 if the public cap stays $2. Previously
+  consumed amounts remain included in their respective ledgers.
+- These are conservative estimates, not an exact provider invoice cap. The
+  estimator keeps 2x the $50/M UTF-8 byte Drama 3 list price and $0.36/hour ASR
+  price, ignoring promotions. Those prices were rechecked on December 5 at
+  [Fish Audio's official pricing source](https://github.com/fishaudio/docs/blob/main/developer-guide/models-pricing/pricing-and-rate-limits.mdx).
+  Voice setup/status retain the existing policy reserve and require account
+  billing review. Models and audio-quality settings are unchanged.
+
+### Deployment and access instructions
+
+These changes are local until explicitly deployed to both backend and frontend.
+No production deployment or merge was performed as part of this fix.
+
+1. In your own terminal, generate a random owner token and its SHA-256 verifier:
+
+   ```powershell
+   python -c "import secrets,hashlib; t=secrets.token_urlsafe(32); print('Private owner token:',t); print('Server verifier:',hashlib.sha256(t.encode()).hexdigest())"
+   ```
+
+   Keep the raw token in your own secure storage; do not paste it into chat.
+   This is a new Tweeq credential, not the Fish Audio key or demo access code.
+
+2. On the existing Render backend, open **Environment** and add:
+
+   ```text
+   OWNER_ACCESS_TOKEN_SHA256=<server verifier from step 1>
+   OWNER_AI_ENABLED=true
+   OWNER_COST_REVIEWED=true
+   OWNER_BUDGET_USD=1
+   OWNER_AI_CONCURRENCY=1
+   OWNER_OPERATION_RESERVE_USD=0.20
+   ```
+
+   Set the review flag only after accepting the estimation policy. Preserve all
+   existing Fish Audio, Upstash, CORS and public settings. Never put owner
+   credentials/verifiers in `VITE_` variables or Vercel configuration.
+
+3. After the new backend code is deployed, initialize only the owner ledger.
+   On Render Free without Shell, temporarily use this **Start Command**, keeping
+   Root Directory `backend/`:
+
+   ```sh
+   python -u manage_owner_usage.py initialize && python -u manage_owner_usage.py enable && python -u manage_owner_usage.py inspect && exec uvicorn app.main:app --host 0.0.0.0 --port $PORT --no-proxy-headers
+   ```
+
+   Expect `initialized_disabled` (or `already_initialized`), `updated`, and owner
+   status. These are Redis-only commands and never call Fish Audio or touch
+   public counters. Then restore the normal command, so a later restart cannot
+   re-enable a privately disabled owner ledger:
+
+   ```sh
+   uvicorn app.main:app --host 0.0.0.0 --port $PORT --no-proxy-headers
+   ```
+
+4. Deploy the frontend with its existing `VITE_API_BASE_URL`. No owner secret is
+   needed in the build. For a preview, retain exact trusted CORS origins and
+   include the specific preview origin instead of using a wildcard.
+
+5. Open `https://tweeq-ruby.vercel.app/?owner=1` (or an approved preview URL plus
+   `?owner=1`). Enter the raw token and click **Verify owner access**. This makes
+   a read-only authenticated request, not a Fish Audio request. The panel shows
+   the owner spending/cap and the calling browser's public restriction codes.
+   Authentication works even when public session creation returns HTTP 429.
+
+6. To inspect exact counts, open browser **Developer Tools > Network** and view
+   the authenticated `GET /api/owner/status` response. Its `public_diagnostics`
+   contains the public budget, calling network/visitor usage and blockers. It
+   returns no token, verifier, raw IP or hashed identity. It requires both the
+   validated bearer token and `X-Owner-Mode: true`; there is no public verifier.
+   Do not generate speech just to test login: login/status consume no AI credits.
+
+### Shutdown, persistence and troubleshooting
+
+- Owner emergency stop: set `OWNER_AI_ENABLED=false` on Render or privately run
+  `python manage_owner_usage.py disable`. Public switches stay independent.
+- A missing ledger, bad hash, unavailable datastore or inconsistent accounting
+  fails closed. Repeating `initialize` cannot reset an existing ledger.
+- To expand a cap, disable first, run `configure` with reviewed environment
+  values, inspect retained spending and explicitly enable. Raising an environment
+  value alone cannot expand the persisted cap. There is no reset command.
+- Crashed requests retain debit and a pending concurrency slot. After verifying
+  no request is running, disable and privately run
+  `python manage_owner_usage.py resolve <reservation_id>`. This releases the slot
+  without refunding the debit.
+- Token rotation does not change the ledger namespace or replenish spending.
+  Redis counters survive restarts; recording sessions remain in-memory as before.
+- Keep public access restrictions unchanged. Do not switch the entire deployment
+  into demo mode to unlock the owner.
+
+Tests use fakeredis with the actual Lua scripts, synthetic audio, mocked HTTP
+and Playwright. No paid API requests are needed for verification.

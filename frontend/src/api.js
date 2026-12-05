@@ -1,11 +1,34 @@
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '')
 let demoAccessToken = ''
+let ownerAccessToken = ''
+let authRevision = 0
 let visitorSession = ''
 let usageListener = () => {}
 let usageSubscribed = false
 let initialization
 
 export function setDemoAccessToken(value) { demoAccessToken = value.trim() }
+
+export function setOwnerAccessToken(value) {
+  ownerAccessToken = value.trim()
+  authRevision++
+  initialization = undefined
+}
+
+export async function authenticateOwner(value) {
+  setOwnerAccessToken(value)
+  const revision = authRevision
+  try {
+    const status = await request('/api/owner/status')
+    if (status.mode !== 'owner') throw new Error('Owner verification returned an invalid response.')
+    if (revision === authRevision) usageListener(status)
+    return status
+  } catch (error) {
+    if (revision === authRevision) setOwnerAccessToken('')
+    throw error
+  }
+}
+
 
 export function subscribeUsage(listener) {
   usageListener = listener
@@ -20,33 +43,35 @@ function rememberSession(token) {
 }
 
 export async function refreshUsage() {
+  const revision = authRevision
   try {
-    const status = await request('/api/public/usage')
-    usageListener(status)
+    const status = await request(ownerAccessToken ? '/api/owner/status' : '/api/public/usage')
+    if (revision === authRevision) usageListener(status)
     return status
   } catch (error) {
-    usageListener({ mode: 'public', unavailable: true, message: error.message })
+    if (revision === authRevision) usageListener({ mode: ownerAccessToken ? 'owner' : 'public', unavailable: true, message: error.message })
     throw error
   }
 }
 
 export function initializeUsage() {
   if (initialization) return initialization
+  const revision = authRevision
   initialization = (async () => {
     try { visitorSession = sessionStorage.getItem('tweeq-anonymous-session') || '' } catch { /* memory fallback */ }
     try {
+      if (ownerAccessToken) return await refreshUsage()
       if (visitorSession) {
         try { return await refreshUsage() } catch (error) { if (error.status !== 401) throw error }
       }
       const status = await request('/api/public/session', {})
-      rememberSession(status.session_token)
-      usageListener(status)
+      if (revision === authRevision) { rememberSession(status.session_token); usageListener(status) }
       return status
     } catch (error) {
-      usageListener({ mode: 'public', unavailable: true, message: error.message })
+      if (revision === authRevision) usageListener({ mode: ownerAccessToken ? 'owner' : 'public', unavailable: true, message: error.message })
       throw error
     }
-  })().finally(() => { initialization = undefined })
+  })().finally(() => { if (revision === authRevision) initialization = undefined })
   return initialization
 }
 
@@ -63,7 +88,10 @@ async function perform(path, body, kind, timeoutMs) {
     try {
       const headers = body ? { 'Content-Type': 'application/json' } : {}
       if (visitorSession) headers['X-Visitor-Session'] = visitorSession
-      if (demoAccessToken && ['/api/preview', '/api/transcribe'].includes(path)) headers.Authorization = `Bearer ${demoAccessToken}`
+      if (ownerAccessToken && path.startsWith('/api/')) {
+        headers.Authorization = `Bearer ${ownerAccessToken}`
+        headers['X-Owner-Mode'] = 'true'
+      } else if (demoAccessToken && ['/api/preview', '/api/transcribe'].includes(path)) headers.Authorization = `Bearer ${demoAccessToken}`
       response = await fetch(apiUrl(path), { signal: controller.signal, headers,
         ...(kind === 'blob' ? { cache: 'no-store' } : {}),
         ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}) })

@@ -137,7 +137,7 @@ def limits():
 
 
 def text_limit(text):
-    if mode() == 'public':
+    if mode() == 'public' and context.get() != 'owner':
         maximum = positive_int('PUBLIC_MAX_TEXT_CHARS', 200, 1000)
         if len(text or '') > maximum:
             raise HTTPException(422, f'Public demo speech is limited to {maximum} characters per request.')
@@ -260,7 +260,7 @@ async def evaluate(action, token, ip, *, cost=None, kind='operation', reservatio
     }
     if result[0] != 'ok':
         status, message = errors.get(result[0], errors['storage'])
-        raise HTTPException(status, message)
+        raise HTTPException(status, message, headers={'X-Tweeq-Usage-Restriction': str(result[0])})
     if len(result) != 9 or any(type(n) is not int or n < 0 for n in result[1:]):
         raise HTTPException(503, 'Public usage storage returned an invalid result.')
     if result[4] < result[2] or any(n > 1000000000000 for n in result[1:]):
@@ -280,6 +280,9 @@ async def reserve_operation(kind='operation', **details):
     access = context.get()
     if not access:
         raise HTTPException(403, 'AI operations require a verified access context.')
+    if access == 'owner':
+        from . import owner_access
+        return ('owner', await owner_access.reserve_operation(kind, **details))
     if access == 'demo':
         # Only set by the existing backend demo dependency, never a public header.
         if mode() != 'demo':
@@ -296,6 +299,9 @@ async def reserve_operation(kind='operation', **details):
 
 async def finish_operation(rid, outcome):
     if rid is None: return
+    if isinstance(rid, tuple) and rid[0] == 'owner':
+        from . import owner_access
+        return await owner_access.finish_operation(rid[1], outcome)
     result = await command('EVAL', FINISH, 3, PREFIX + 'budget', PREFIX + 'reservation:' + rid, PREFIX + 'pending', outcome, rid)
     if result != 'finished': raise HTTPException(503, 'Public usage storage is unavailable.')
 

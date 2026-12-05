@@ -5,7 +5,11 @@ from pathlib import Path
 
 import httpx
 import msgpack
-from .public_usage import operation, mode as access_mode, positive_int
+from .public_usage import operation, mode as access_mode, positive_int, context
+
+
+def metered_access():
+    return context.get() == 'owner' or access_mode() == 'public'
 
 
 class FishError(Exception):
@@ -105,11 +109,11 @@ async def generate(text: str, reference: Path, transcript: str | None = None, *,
         messages.update({400: failure, 403: unavailable, 404: unavailable, 422: failure,
                          502: unavailable, 503: unavailable, 504: unavailable})
     async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=10)) as client:
-        for attempt in range(1 if access_mode() == 'public' else 2):
+        for attempt in range(1 if metered_access() else 2):
             try:
                 async with operation('tts', text=text + (transcript or ''), model=model), client.stream('POST', 'https://api.fish.audio/v1/tts', content=payload, headers=headers) as response:
                     status = response.status_code
-                    if status in (429, 502, 503, 504) and attempt == 0 and access_mode() != 'public':
+                    if status in (429, 502, 503, 504) and attempt == 0 and not metered_access():
                         await asyncio.sleep(1)
                         continue
                     if status != 200:
@@ -126,7 +130,7 @@ async def generate(text: str, reference: Path, transcript: str | None = None, *,
                         raise FishError(failure if delivery else 'Fish Audio returned empty or invalid WAV audio. Please try again.', code='fish_invalid_audio')
                     return data
             except httpx.ConnectError as exc:
-                if attempt == 0 and access_mode() != 'public':
+                if attempt == 0 and not metered_access():
                     await asyncio.sleep(1)
                     continue
                 raise FishError('Cannot connect to Fish Audio. Check the backend network connection.', code='fish_connection_failed') from exc

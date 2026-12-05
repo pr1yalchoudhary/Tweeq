@@ -14,7 +14,7 @@ function audio(seconds = 13.6, tone = 190) {
   }
   return out
 }
-async function setup(page, { failPreview = false, failTranscription = false, holdPreview = false, holdReplace = false } = {}) {
+async function setup(page, { failPreview = false, failTranscription = false, holdPreview = false, holdReplace = false, ownerPage = false } = {}) {
   const calls = [], blocked = [], errors = [], history = [], previewDurations = new Map(), previewGates = [], replaceGates = []
   let revision = 0, applied = 0, previewNumber = 0, savedPreview
   const base = { session_id: 'stage-two-local', name: 'Launch announcement.wav', original_duration: 13.6,
@@ -32,6 +32,13 @@ async function setup(page, { failPreview = false, failTranscription = false, hol
     const body = req.headers()['content-type']?.includes('application/json') ? req.postDataJSON() : {}
     calls.push({ path: url.pathname, method: req.method(), body: req.method() === 'POST' && !url.pathname.endsWith('upload') ? body : null, query: url.search })
     const json = value => route.fulfill({ json: value })
+    const ownerToken = 'local-owner-browser-test-' + 'x'.repeat(43)
+    const authorized = req.headers()['x-owner-mode'] === 'true' && req.headers().authorization === 'Bearer ' + ownerToken
+    if (url.pathname === '/api/owner/status') return authorized
+      ? json({ mode: 'owner', enabled: true, spent_microusd: 200000, budget_microusd: 1000000, public_diagnostics: { blockers: ['network_operations'] } })
+      : route.fulfill({ status: 401, json: { detail: 'Owner authentication failed.' } })
+    if (ownerPage && url.pathname.startsWith('/api/public/')) return route.fulfill({ status: 429, json: { detail: 'Demo limit reached.' } })
+    if (ownerPage && ['/api/preview', '/api/transcribe'].includes(url.pathname)) expect(authorized).toBe(true)
     if (url.pathname.startsWith('/api/public/')) return json({ mode: 'public', session_token: 'local-only', remaining: 2, global_remaining: 10, message: 'Each voice setup, speech detection and generation uses one allowance. Failed attempts count too.' })
     if (url.pathname === '/api/upload') return json(session())
     if (url.pathname.startsWith('/api/audio/')) return route.fulfill({ contentType: 'audio/wav', body: audio(url.searchParams.get('version') === 'original' ? 13.6 : session().duration, 190 + applied * 10) })
@@ -58,7 +65,7 @@ async function setup(page, { failPreview = false, failTranscription = false, hol
     if (url.pathname.startsWith('/api/export/')) return route.fulfill({ contentType: 'audio/mpeg', body: Buffer.from('ID3-local-mocked-export') })
     blocked.push(url.pathname); return route.abort()
   })
-  await page.goto('/')
+  await page.goto(ownerPage ? '/?owner=1' : '/')
   await page.getByLabel('Choose File', { exact: true }).setInputFiles({ name: base.name, mimeType: 'audio/wav', buffer: audio() })
   await page.getByRole('checkbox').check(); await page.getByRole('button', { name: 'Open recording' }).click()
   await expect(page.getByRole('button', { name: 'Play current recording', exact: true })).toBeEnabled()
@@ -243,5 +250,35 @@ test('failed detection opens the transcript for manual fallback and keeps valida
   await expect(page.getByRole('alert')).toContainText('Local speech detection failure')
   await page.getByLabel('Your words', { exact: true }).fill('Manual fallback words.')
   await expect(page.getByRole('button', { name: 'Generate Preview', exact: true })).toBeEnabled()
+  expect(state.blocked).toEqual([]); expect(state.errors).toEqual([])
+})
+
+
+test('authenticated owner bypasses a mocked public 429 without a frontend credential or text-entry requirement', async ({ page }) => {
+  const state = await setup(page, { ownerPage: true })
+  const token = 'local-owner-browser-test-' + 'x'.repeat(43)
+  await page.getByLabel('Owner access token', { exact: true }).fill('wrong-token')
+  await page.getByRole('button', { name: 'Verify owner access', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('Owner authentication failed')
+  await page.getByLabel('Owner access token', { exact: true }).fill(token)
+  await page.getByRole('button', { name: 'Verify owner access', exact: true }).click()
+  await expect(page.getByText(/Owner authenticated/)).toBeVisible()
+  await expect(page.getByText(/Public restrictions: network_operations/)).toBeVisible()
+  await select(page, 1, 4)
+  await page.getByLabel('What should it say instead?').fill('Friday')
+  await page.getByRole('button', { name: 'Generate Preview', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Apply Edit', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: 'Apply Edit', exact: true }).click()
+  await select(page, 8, 12)
+  await page.getByRole('tab', { name: /Change Delivery/ }).click()
+  await expect(page.getByLabel('Your words', { exact: true })).not.toHaveValue('')
+  await page.getByRole('button', { name: 'Excited', exact: true }).click()
+  await page.getByRole('button', { name: 'Generate Preview', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Apply Edit', exact: true })).toBeEnabled()
+  await page.getByRole('button', { name: 'Apply Edit', exact: true }).click()
+  expect(await page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }))).not.toContain(token)
+  expect(page.url()).not.toContain(token)
+  expect(state.calls.filter(c => c.path === '/api/preview')).toHaveLength(2)
+  expect(state.calls.filter(c => c.path === '/api/replace')).toHaveLength(2)
   expect(state.blocked).toEqual([]); expect(state.errors).toEqual([])
 })

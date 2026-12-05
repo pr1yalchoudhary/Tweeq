@@ -2,7 +2,7 @@ import React, { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { request, uploadAudio, downloadAudio, subscribeUsage, initializeUsage } from './api'
+import { request, uploadAudio, downloadAudio, subscribeUsage, initializeUsage, authenticateOwner, setOwnerAccessToken } from './api'
 
 const { mock, emitter } = vi.hoisted(() => {
   function emitter() {
@@ -12,7 +12,7 @@ const { mock, emitter } = vi.hoisted(() => {
   }
   return { mock: { waves: [], plugins: [], timelines: [] }, emitter }
 })
-vi.mock('./api', () => ({ request: vi.fn(), uploadAudio: vi.fn(), downloadAudio: vi.fn(), apiUrl: path => path, setDemoAccessToken: vi.fn(), initializeUsage: vi.fn().mockResolvedValue({ mode: 'demo' }), subscribeUsage: vi.fn(() => () => {}) }))
+vi.mock('./api', () => ({ request: vi.fn(), uploadAudio: vi.fn(), downloadAudio: vi.fn(), apiUrl: path => path, setDemoAccessToken: vi.fn(), setOwnerAccessToken: vi.fn(), authenticateOwner: vi.fn(), initializeUsage: vi.fn().mockResolvedValue({ mode: 'demo' }), subscribeUsage: vi.fn(() => () => {}) }))
 vi.mock('wavesurfer.js', () => ({ default: { create(options) {
   const wave = Object.assign(emitter(), { options, getDuration: () => 90, getWidth: () => 800, zoom: vi.fn(), setScrollTime: vi.fn(), destroy: vi.fn() })
   wave.pause = vi.fn(() => wave.emit('pause'))
@@ -72,6 +72,8 @@ async function openEditor({ select = true } = {}) {
 async function readyToGenerate() { await openEditor(); await type('replacement', 'April fifth.') }
 
 beforeEach(async () => {
+  window.history.replaceState({}, '', '/')
+  authenticateOwner.mockReset(); setOwnerAccessToken.mockReset()
   initializeUsage.mockResolvedValue({ mode: 'demo' })
   subscribeUsage.mockImplementation(() => () => {})
   globalThis.IS_REACT_ACT_ENVIRONMENT = true
@@ -554,4 +556,31 @@ describe('Sequential editor workflow with local mocks', () => {
     expect(document.querySelector('.header-actions')).toBeNull()
   })
 
+})
+
+
+it('offers owner entry only on the explicit owner URL and uses server-verified status', async () => {
+  expect(document.querySelector('input[aria-label="Owner access token"]')).toBeNull()
+  window.history.replaceState({}, '', '/?owner=1')
+  await act(async () => root.render(<App/>))
+  const input = document.querySelector('input[aria-label="Owner access token"]')
+  expect(input.type).toBe('password')
+  const token = 'runtime-owner-token-' + 'x'.repeat(43)
+  input.id = 'test-owner-token'
+  await type('test-owner-token', token)
+  const status = { mode: 'owner', enabled: true, spent_microusd: 200000, budget_microusd: 1000000,
+    public_diagnostics: { blockers: ['network_operations'] } }
+  authenticateOwner.mockImplementation(async value => {
+    expect(value).toBe(token)
+    subscribeUsage.mock.calls.at(-1)[0](status)
+    return status
+  })
+  await click('Verify owner access')
+  expect(document.body.textContent).toContain('Owner authenticated')
+  expect(document.body.textContent).toContain('$0.20 / $1.00')
+  expect(document.body.textContent).toContain('network_operations')
+  expect(document.body.textContent).not.toContain(token)
+  expect(document.querySelector('input[aria-label="Owner access token"]')).toBeNull()
+  await click('Leave owner mode')
+  expect(setOwnerAccessToken).toHaveBeenCalledWith('')
 })

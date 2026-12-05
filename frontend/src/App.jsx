@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Icon from './Icon'
 import AppShell, { UsageNotice } from './AppShell'
 import UploadScreen from './UploadScreen'
+import OwnerAccess from './OwnerAccess'
 import { request, uploadAudio, downloadAudio, setDemoAccessToken, initializeUsage, subscribeUsage } from './api'
 import { stamp } from './WaveformEditor'
 import { EMPTY_DELIVERY } from './DeliveryControls'
@@ -12,6 +13,7 @@ const CONSENT = "I confirm that this is my voice or that I have the speaker's pe
 
 export default function App() {
   const [usage, setUsage] = useState(null)
+  const ownerRequested = new URLSearchParams(window.location.search).get('owner') === '1'
   useEffect(() => {
     const unsubscribe = subscribeUsage(setUsage)
     initializeUsage().catch(() => {})
@@ -154,6 +156,7 @@ export default function App() {
   const locked = !!busy
   return <AppShell session={session} busy={locked} canExport={!!(session?.edit_count ?? session?.revision)} onNew={reset} onExport={download}
     usagePanel={usage?.mode === 'public' ? <UsageNotice usage={usage} onCheck={() => initializeUsage().catch(() => {})}/> : null}>
+      {ownerRequested && <OwnerAccess usage={usage} disabled={locked}/>}
       {usage?.mode === 'demo' && <details className="panel"><summary>Demo access</summary>
         <label>Demo access code <input type="password" autoComplete="off" spellCheck={false} aria-label="Demo access code" onChange={e => setDemoAccessToken(e.target.value)}/></label>
         <p>Required for AI previews and speech detection. Kept only until this page is reloaded. After entering your code, retry speech detection or generate a preview.</p>

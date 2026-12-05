@@ -101,3 +101,56 @@ it('retains safe HTTP and provider diagnostics for the preview failure display',
     json: async () => ({ detail: 'Fish Audio credits or quota are insufficient.', error_code: 'fish_http_402', upstream_status: 402 }) }))
   await expect(request('/api/preview', {})).rejects.toMatchObject({ status: 502, code: 'fish_http_402', upstreamStatus: 402 })
 })
+it('keeps owner credentials in memory and validates against the backend before owner status', async () => {
+  const api = await import('./api')
+  const listener = vi.fn(); const unsubscribe = api.subscribeUsage(listener)
+  const token = 'owner-test-runtime-token-' + 'x'.repeat(43)
+  const ownerStatus = { mode: 'owner', enabled: true, budget_microusd: 1000000, spent_microusd: 0 }
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ownerStatus })
+  vi.stubGlobal('fetch', fetch)
+  expect(await api.authenticateOwner(token)).toEqual(ownerStatus)
+  expect(listener).toHaveBeenLastCalledWith(ownerStatus)
+  for (const path of ['/api/preview', '/api/transcribe', '/api/public/usage']) await api.request(path, path.endsWith('usage') ? undefined : {})
+  for (const [url, options] of fetch.mock.calls) {
+    expect(options.headers.Authorization).toBe('Bearer ' + token)
+    expect(options.headers['X-Owner-Mode']).toBe('true')
+    expect(url.includes(token)).toBe(false)
+    expect(JSON.stringify(options.body || '').includes(token)).toBe(false)
+  }
+  expect(JSON.stringify(sessionStorage).includes(token)).toBe(false)
+  expect((JSON.stringify(window.localStorage) || '').includes(token)).toBe(false)
+  expect(api.apiUrl('/api/audio/example')).not.toContain(token)
+  api.setOwnerAccessToken('')
+  await api.request('/api/public/session', {})
+  expect(fetch.mock.calls.at(-1)[1].headers['X-Owner-Mode']).toBeUndefined()
+  expect(fetch.mock.calls.at(-1)[1].headers.Authorization).toBeUndefined()
+  unsubscribe()
+})
+
+it('does not let a stale public initialization replace authenticated owner state', async () => {
+  const api = await import('./api'), listener = vi.fn()
+  const unsubscribe = api.subscribeUsage(listener)
+  let finishPublic
+  const ownerStatus = { mode: 'owner', enabled: true }
+  vi.stubGlobal('fetch', vi.fn(async url => url.endsWith('/owner/status')
+    ? { ok: true, json: async () => ownerStatus }
+    : new Promise(resolve => { finishPublic = resolve })))
+  const pending = api.initializeUsage()
+  await api.authenticateOwner('owner-runtime-test-' + 'x'.repeat(43))
+  finishPublic({ ok: true, json: async () => ({ mode: 'public', session_token: 'stale-public-token' }) })
+  await pending
+  expect(listener).toHaveBeenLastCalledWith(ownerStatus)
+  expect(sessionStorage.getItem('tweeq-anonymous-session')).toBeNull()
+  unsubscribe()
+})
+
+it('clears a rejected owner credential and does not retry generation', async () => {
+  const api = await import('./api')
+  const fetch = vi.fn().mockResolvedValueOnce({ ok: false, status: 401, json: async () => ({ detail: 'Owner authentication failed.' }) })
+    .mockResolvedValue({ ok: true, json: async () => ({ mode: 'public' }) })
+  vi.stubGlobal('fetch', fetch)
+  await expect(api.authenticateOwner('wrong-runtime-token')).rejects.toThrow('Owner authentication failed')
+  await api.request('/api/public/session', {})
+  expect(fetch.mock.calls.at(-1)[1].headers.Authorization).toBeUndefined()
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith('/preview'))).toHaveLength(0)
+})
