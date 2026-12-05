@@ -40,12 +40,25 @@ async def manage(action, reservation=None):
         if await usage.command('HGET', key, 'enabled') != '0': return 'disable_budget_first'
         return await usage.command('EVAL', usage.FINISH, 3, key, owner.PREFIX + 'reservation:' + reservation,
                                    owner.PREFIX + 'pending', 'operator_resolved_unknown', reservation)
+    if action == 'resolve-workflow':
+        if not re.fullmatch('[0-9a-f]{32}', reservation or ''): return 'invalid_reservation'
+        # Release only unused headroom after inspecting the real service. No refund
+        # of any dispatched provider debit; preserve a permanent operator audit.
+        return await usage.command('EVAL', """
+          if redis.call('HGET', KEYS[1], 'enabled') ~= '0' then return 'disable_budget_first' end
+          if redis.call('HGET', KEYS[1], 'active') ~= '0' then return 'resolve_pending_first' end
+          local amount = redis.call('HGET', KEYS[2], ARGV[1])
+          if not amount then return 'not_found' end
+          redis.call('HSET', KEYS[3], ARGV[1], amount)
+          redis.call('HDEL', KEYS[2], ARGV[1])
+          return 'unused_workflow_hold_released'
+        """, 3, key, owner.PREFIX + 'workflow_holds', owner.PREFIX + 'resolved_workflows', reservation)
     return await owner.status()
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('initialize', 'configure', 'enable', 'disable', 'inspect', 'resolve'))
+    parser.add_argument('action', choices=('initialize', 'configure', 'enable', 'disable', 'inspect', 'resolve', 'resolve-workflow'))
     parser.add_argument('reservation', nargs='?')
     args = parser.parse_args()
     try:

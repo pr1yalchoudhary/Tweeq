@@ -31,7 +31,7 @@ pnpm install
 
 With npm use `npm install`. On macOS/Linux use `.venv/bin/python`.
 
-Set `FISH_AUDIO_API_KEY` in `backend/.env`. Keep the existing `FISH_AUDIO_MODEL` setting for Correct Speech; its default is `s2.1-pro-free`. Change Delivery always sends the `model: drama-3` header. Neither mode selects a model through a body field. Never put the key in a `VITE_` variable, chat, source file or log. Restart the backend after changing `.env`.
+Set `FISH_AUDIO_API_KEY` in `backend/.env`. Keep the existing `FISH_AUDIO_MODEL` setting for Correct Speech; its default is the supported `s2.1-pro` (the retired `s2.1-pro-free` identifier is not sent). Change Delivery always sends the `model: drama-3` header. Neither mode selects a model through a body field. Never put the key in a `VITE_` variable, chat, source file or log. Restart the backend after changing `.env`.
 
 ## Run
 
@@ -281,26 +281,21 @@ Fish Audio calls were made.
 - Owner accounting uses separate persistent `tweeq:{owner-v1}:*` Redis keys.
   Public keys remain `tweeq:{public-v1}:*`. Owner authentication bypasses public
   visitor/network/global quotas, but not its own estimated spending cap.
-- Every voice setup, status check, transcription and generation reserves cost
-  atomically before sending the provider request. Failures/interruptions retain
-  the debit. Apply, playback, Undo/Redo and export do not reserve AI spending.
-  Owner TTS has no automatic retries.
-- Defaults: $1 owner estimated cap, concurrency 1, at least $0.20 reserved per
-  provider attempt. Together with the existing $2 public cap this gives a $3
-  combined estimated ceiling in public mode. To keep the combined maximum at
-  $4, the owner cap must not exceed $2 if the public cap stays $2. Previously
-  consumed amounts remain included in their respective ledgers.
-- These are conservative estimates, not an exact provider invoice cap. The
-  estimator keeps 2x the $50/M UTF-8 byte Drama 3 list price and $0.36/hour ASR
-  price, ignoring promotions. Those prices were rechecked on December 5 at
-  [Fish Audio's official pricing source](https://github.com/fishaudio/docs/blob/main/developer-guide/models-pricing/pricing-and-rate-limits.mdx).
-  Voice setup/status retain the existing policy reserve and require account
-  billing review. Models and audio-quality settings are unchanged.
+- Every provider operation reserves atomically. Owner accounting uses model-specific
+  paid list rates plus 25%, not the public $0.20 floor. Confirmed unbilled ASR errors
+  release allowance; uncertain outcomes retain it. Apply, playback, Undo/Redo and
+  export do not reserve AI spending. Owner providers are never automatically retried.
+- The approved production owner cap is now **$2 cumulative**; the original $1/five
+  reservations remain historical. Together with the unchanged $2 public cap, the
+  combined estimated ceiling is $4. Neither ledger is reset.
+- Estimates are not provider invoices. Unknown voice creation/status fees retain
+  explicit policy reserves. See [owner accounting and recovery](backend/OWNER_ACCESS.md)
+  for formulas, caching scopes, preflight holds, settlement and limitations.
 
 ### Deployment and access instructions
 
-These changes are local until explicitly deployed to both backend and frontend.
-No production deployment or merge was performed as part of this fix.
+Deploy both backend and frontend before relying on the private budget breakdown.
+Authentication and quote checks are non-billable; audio generation requires approval.
 
 1. In your own terminal, generate a random owner token and its SHA-256 verifier:
 
@@ -317,9 +312,8 @@ No production deployment or merge was performed as part of this fix.
    OWNER_ACCESS_TOKEN_SHA256=<server verifier from step 1>
    OWNER_AI_ENABLED=true
    OWNER_COST_REVIEWED=true
-   OWNER_BUDGET_USD=1
+   OWNER_BUDGET_USD=2
    OWNER_AI_CONCURRENCY=1
-   OWNER_OPERATION_RESERVE_USD=0.20
    ```
 
    Set the review flag only after accepting the estimation policy. Preserve all

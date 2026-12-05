@@ -21,6 +21,8 @@ def legacy_adapter_access(request, monkeypatch):
 def no_real_async_network(monkeypatch):
     """MockTransport and local TestClient remain usable; real provider I/O is forbidden."""
     import httpx
+    # Tests must not inherit a retired model identifier from a developer's .env.
+    monkeypatch.setenv('FISH_AUDIO_MODEL', 's2.1-pro')
     async def blocked(*args, **kwargs):
         raise AssertionError('Tests must use mocked network transports; no paid requests permitted.')
     monkeypatch.setattr(httpx.AsyncHTTPTransport, 'handle_async_request', blocked)

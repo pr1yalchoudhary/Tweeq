@@ -201,12 +201,12 @@ def test_owner_tts_is_not_retried_on_provider_429(owner_store, monkeypatch,tmp_p
         finally:usage.context.reset(marker)
     with pytest.raises(fish_audio.FishError): asyncio.run(invoke())
     assert len(calls)==1
-    assert owner_store.hget(owner.PREFIX+'budget','reserved_microusd')=='200000'
+    assert owner_store.hget(owner.PREFIX+'budget','reserved_microusd')==str(owner.estimate('tts', text='Friday', model=fish_audio.correction_model()))
 
 def test_owner_finalization_failure_retains_its_pending_slot(owner_store, monkeypatch):
     original = usage.command
     async def command(*args):
-        if len(args) > 1 and args[1] == usage.FINISH:
+        if len(args) > 1 and args[1] == owner.SETTLE:
             raise HTTPException(503, 'Mock storage failure after the provider response')
         return await original(*args)
     monkeypatch.setattr(usage, 'command', command)

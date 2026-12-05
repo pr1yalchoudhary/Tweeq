@@ -1,4 +1,5 @@
 import math
+import hashlib
 import asyncio
 import logging
 import os
@@ -252,7 +253,12 @@ async def transcribe(body: TranscribeRequest):
                 clip.export(out, format='wav')
                 return out.getvalue()
             data = await run_in_threadpool(extract)
-            session.transcripts[key] = await fish_audio.transcribe(data)
+            scope = owner_access.fingerprint(hashlib.sha256((session.folder / session.current).read_bytes()).hexdigest(), session.revision, body.start, body.end)
+            marker = owner_access.reuse_scope.set(scope)
+            try:
+                session.transcripts[key] = await fish_audio.transcribe(data)
+            finally:
+                owner_access.reuse_scope.reset(marker)
         return {'text': session.transcripts[key], 'cached': cached, 'revision': session.revision,
                 'session_id': str(body.session_id), 'start': body.start, 'end': body.end}
 
@@ -266,6 +272,7 @@ class PreviewRequest(RegionRequest):
     language: str | None = Field(default=None, max_length=20)
     translated_text: str | None = Field(default=None, max_length=1000)
     original_text: str | None = Field(default=None, max_length=1000)
+    request_id: UUID | None = None
 
     @field_validator('reference_text')
     @classmethod
@@ -285,17 +292,50 @@ async def ensure_voice(session, sid):
     if not session.voice_model_id:
         voice = await fish_audio.create_voice(session.folder / 'reference.wav', f'tweeq-{sid}')
         session.voice_model_id, session.voice_model_state = voice['id'], voice['state']
-    for _ in range(3):
+    for _ in range(1 if public_usage.context.get() == 'owner' else 3):
         if session.voice_model_state == 'trained':
             return session.voice_model_id
         if session.voice_model_state == 'failed':
             raise fish_audio.FishError('Voice preparation failed. Use a clearer single-speaker recording.', code='fish_voice_failed')
-        await asyncio.sleep(.5)
+        if public_usage.context.get() != 'owner': await asyncio.sleep(.5)
         voice = await fish_audio.voice_state(session.voice_model_id)
         session.voice_model_state = voice['state']
+        if public_usage.context.get() == 'owner':
+            key = owner_access.fingerprint('voice_create', hashlib.sha256((session.folder / 'reference.wav').read_bytes()).hexdigest())
+            await owner_access.cache(key, {'id': session.voice_model_id, 'state': session.voice_model_state}, ttl=None)
     if session.voice_model_state == 'trained':
         return session.voice_model_id
     raise fish_audio.FishError('Your voice is still being prepared. Wait a moment, then preview again; the existing voice model will be reused.', 503, code='fish_voice_processing')
+
+
+async def preview_cost(body, session, script, model):
+    from .owner_costs import estimate
+    parts = {'generation': estimate('tts', text=script + (body.reference_text or ''), model=model)}
+    if not body.reference_text and session.voice_model_state != 'trained':
+        key = owner_access.fingerprint('voice_create', hashlib.sha256((session.folder / 'reference.wav').read_bytes()).hexdigest())
+        voice = await owner_access.cached(key)
+        if not session.voice_model_id and not voice:
+            parts['voice_preparation_policy'] = estimate('voice_create')
+        if not voice or voice.get('state') != 'trained':
+            parts['voice_status_policy'] = estimate('voice_status')
+    return {'projected_microusd': sum(parts.values()), 'breakdown_microusd': parts,
+            'actual_charges_microusd': None, 'includes': 'One preview; ASR is separate. Policy reserves are not verified provider charges.'}
+
+
+@app.post('/api/owner/estimate')
+async def owner_estimate(body: PreviewRequest, request: Request, response: Response):
+    owner_access.authenticate(request)
+    response.headers['Cache-Control'] = 'no-store'
+    session = get_session(body.session_id)
+    selection(session, body.start, body.end)
+    if body.revision != session.revision:
+        raise HTTPException(409, 'Recording changed. Refresh the projected estimate.')
+    if body.mode == 'delivery':
+        script, _ = delivery.compose(body.segment_text, body.direction, body.language, body.translated_text)
+        model = 'drama-3'
+    else:
+        script, model = body.replacement_text, fish_audio.correction_model()
+    return await preview_cost(body, session, script, model)
 
 
 @app.post('/api/preview', dependencies=[Depends(require_ai_access)])
@@ -315,6 +355,9 @@ async def preview(body: PreviewRequest):
             raise HTTPException(400, 'Confirm that you have permission to use this voice.')
         if session.voice_error:
             raise HTTPException(400, session.voice_error)
+        request_key = owner_access.fingerprint(body.model_dump(mode='json'), session.reference_revision, hashlib.sha256((session.folder / session.current).read_bytes()).hexdigest()) if body.request_id and public_usage.context.get() == 'owner' else None
+        if request_key and request_key in session.preview_requests:
+            return session.preview_requests[request_key]
         normalized_direction = None
         if body.mode == 'delivery':
             script, normalized_direction = delivery.compose(body.segment_text, body.direction, body.language, body.translated_text)
@@ -323,9 +366,18 @@ async def preview(body: PreviewRequest):
             script = body.replacement_text
             model_used = fish_audio.correction_model()
         options = {'model': 'drama-3', 'language': body.language if body.language in delivery.LANGUAGES else None} if body.mode == 'delivery' else {}
-        if not body.reference_text:
-            options['reference_id'] = await ensure_voice(session, sid)
-        data = await fish_audio.generate(script, session.folder / 'reference.wav', body.reference_text, **options)
+        costs = await preview_cost(body, session, script, model_used) if public_usage.context.get() == 'owner' else {'projected_microusd': 1}
+        nonce = str(body.request_id or uuid4())
+        marker = owner_access.request_nonce.set(nonce)
+        scope_marker = owner_access.reuse_scope.set(owner_access.fingerprint(body.model_dump(mode='json'), session.reference_revision))
+        try:
+            async with owner_access.workflow(costs['projected_microusd']):
+                if not body.reference_text:
+                    options['reference_id'] = await ensure_voice(session, sid)
+                data = await fish_audio.generate(script, session.folder / 'reference.wav', body.reference_text, **options)
+        finally:
+            owner_access.request_nonce.reset(marker)
+            owner_access.reuse_scope.reset(scope_marker)
         pid = str(uuid4())
         raw, path = session.folder / f'{pid}-raw.wav', session.folder / f'{pid}.wav'
         try:
@@ -351,11 +403,13 @@ async def preview(body: PreviewRequest):
         item.original_text = (body.original_text or '').strip() or (body.segment_text if body.mode == 'delivery' else None)
         item.replacement_text = (body.translated_text or body.segment_text) if body.mode == 'delivery' else body.replacement_text
         previews[pid] = item
-        return {'preview_id': pid, 'preview_url': f'/api/preview/{pid}', 'duration': clip.duration_seconds,
+        result = {'preview_id': pid, 'preview_url': f'/api/preview/{pid}', 'duration': clip.duration_seconds,
                 'mode': item.mode, 'model_used': item.model_used, 'created_at': item.created_at,
                 'continuity_warnings': await run_in_threadpool(audio.continuity_warnings, session.folder / session.current, body.start, body.end),
                 'duration_change': clip.duration_seconds - (body.end - body.start),
                 'voice_prepared': bool(session.voice_model_id)}
+        if request_key: session.preview_requests[request_key] = result
+        return result
 
 
 @app.get('/api/preview/{preview_id}')

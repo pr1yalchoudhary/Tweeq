@@ -308,6 +308,12 @@ async def finish_operation(rid, outcome):
 
 @asynccontextmanager
 async def operation(kind, **details):
+    # Owner accounting is independent; the public path below remains unchanged.
+    if context.get() == 'owner':
+        from . import owner_access
+        async with owner_access.operation(kind, **details) as receipt:
+            yield receipt
+        return
     rid = await reserve_operation(kind, **details)
     outcome = 'interrupted'
     try:

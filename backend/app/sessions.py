@@ -21,6 +21,7 @@ class Session:
     voice_model_id: str | None = None
     voice_model_state: str | None = None
     transcripts: dict = field(default_factory=dict)
+    preview_requests: dict = field(default_factory=dict)
     redo_stack: list[dict] = field(default_factory=list)
     history: list[dict] = field(default_factory=list)
 

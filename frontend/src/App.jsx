@@ -95,7 +95,7 @@ export default function App() {
     setBusy('generate'); setError(''); setPreviewError(''); setNotice(''); setPreview(null)
     const requestKey = previewKey(session, region, mode, text, delivery, originalText)
     try {
-      const generated = await request('/api/preview', { session_id: session.session_id, revision: session.revision, mode, ...region, replacement_text: spokenText, original_text: originalText.trim() || undefined,
+      const generated = await request('/api/preview', { request_id: crypto.randomUUID(), session_id: session.session_id, revision: session.revision, mode, ...region, replacement_text: spokenText, original_text: originalText.trim() || undefined,
         ...(mode === 'delivery' ? { mode, ...delivery } : {}) })
       if (!generated?.preview_id || !generated?.preview_url) throw new Error('The preview response did not include a playable clip. Generate a new preview before applying.')
       setPreview({ ...generated, request_key: requestKey })
@@ -156,7 +156,7 @@ export default function App() {
   const locked = !!busy
   return <AppShell session={session} busy={locked} canExport={!!(session?.edit_count ?? session?.revision)} onNew={reset} onExport={download}
     usagePanel={usage?.mode === 'public' ? <UsageNotice usage={usage} onCheck={() => initializeUsage().catch(() => {})}/> : null}>
-      {ownerRequested && <OwnerAccess usage={usage} disabled={locked}/>}
+      {ownerRequested && <OwnerAccess usage={usage} disabled={locked} estimateInput={session && validSelection(region, session.duration) && spokenText?.trim() ? { session_id: session.session_id, revision: session.revision, ...region, mode, replacement_text: spokenText, ...(mode === 'delivery' ? delivery : {}) } : null}/>}
       {usage?.mode === 'demo' && <details className="panel"><summary>Demo access</summary>
         <label>Demo access code <input type="password" autoComplete="off" spellCheck={false} aria-label="Demo access code" onChange={e => setDemoAccessToken(e.target.value)}/></label>
         <p>Required for AI previews and speech detection. Kept only until this page is reloaded. After entering your code, retry speech detection or generate a preview.</p>

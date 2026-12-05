@@ -34,6 +34,7 @@ async function setup(page, { failPreview = false, failTranscription = false, hol
     const json = value => route.fulfill({ json: value })
     const ownerToken = 'local-owner-browser-test-' + 'x'.repeat(43)
     const authorized = req.headers()['x-owner-mode'] === 'true' && req.headers().authorization === 'Bearer ' + ownerToken
+    if (url.pathname === '/api/owner/estimate') return authorized ? json({ projected_microusd: 1500 }) : route.fulfill({ status: 401, json: { detail: 'Owner authentication failed.' } })
     if (url.pathname === '/api/owner/status') return authorized
       ? json({ mode: 'owner', enabled: true, spent_microusd: 200000, budget_microusd: 1000000, public_diagnostics: { blockers: ['network_operations'] } })
       : route.fulfill({ status: 401, json: { detail: 'Owner authentication failed.' } })

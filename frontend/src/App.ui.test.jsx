@@ -577,7 +577,7 @@ it('offers owner entry only on the explicit owner URL and uses server-verified s
   })
   await click('Verify owner access')
   expect(document.body.textContent).toContain('Owner authenticated')
-  expect(document.body.textContent).toContain('$0.20 / $1.00')
+  expect(document.body.textContent).toContain('$0.2000 / $1.0000')
   expect(document.body.textContent).toContain('network_operations')
   expect(document.body.textContent).not.toContain(token)
   expect(document.querySelector('input[aria-label="Owner access token"]')).toBeNull()
