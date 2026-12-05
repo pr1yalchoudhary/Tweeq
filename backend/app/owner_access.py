@@ -111,7 +111,7 @@ local ledger = redis.call('HGETALL', KEYS[1])
 for i = 1, #ledger, 2 do
   local state = redis.call('HGET', ARGV[1] .. 'reservation:' .. ledger[i], 'state')
   local amount = tonumber(ledger[i+1])
-  if state == 'completed' or state == 'operator_resolved_unknown' then historical = historical + amount
+  if state == 'completed' or (state == 'operator_resolved_unknown' and redis.call('HEXISTS', ARGV[1] .. 'reservation:' .. ledger[i], 'metadata') == 0) then historical = historical + amount
   elseif state == 'settled_estimate' then settled = settled + amount
   elseif state == 'released_unbilled' then released = released + amount
   elseif state == 'pending' then pending = pending + amount

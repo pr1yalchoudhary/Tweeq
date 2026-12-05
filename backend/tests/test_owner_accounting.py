@@ -251,3 +251,14 @@ def test_operator_only_releases_unused_workflow_hold(access):
     assert asyncio.run(manage('resolve-workflow',rid))=='unused_workflow_hold_released'
     assert access.hget(owner.PREFIX+'resolved_workflows',rid)=='1000'
     assert asyncio.run(owner.status())['spent_microusd']==0
+
+
+def test_operator_resolved_new_operation_stays_uncertain_not_historical(access):
+    from manage_owner_usage import manage
+    rid=asyncio.run(owner.reserve_operation('tts',text='Friday',model='s2.1-pro'))
+    asyncio.run(manage('disable'))
+    assert asyncio.run(manage('resolve',rid))=='finished'
+    report=asyncio.run(owner.status())
+    assert report['historical_microusd']==0
+    assert report['uncertain_microusd']==113
+    assert report['spent_microusd']==113 and report['active']==0
