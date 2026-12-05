@@ -8,7 +8,7 @@ def legacy_adapter_access(request, monkeypatch):
 
     Public-budget tests exercise the real guards and real Lua without this fixture.
     """
-    if request.node.path.name == 'test_public_usage.py':
+    if request.node.path.name in ('test_public_usage.py', 'test_owner_access.py'):
         yield
         return
     monkeypatch.setenv('AI_ACCESS_MODE', 'demo')

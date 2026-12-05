@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
-from . import audio, delivery, fish_audio, quality, public_usage
+from . import audio, delivery, fish_audio, quality, public_usage, owner_access
 from .sessions import Preview, Session, previews, sessions
 
 app = FastAPI(title='Tweeq', version='0.1.0')
@@ -29,7 +29,7 @@ app.add_middleware(CORSMiddleware,
                    allow_origins=[v.strip().rstrip('/') for v in os.getenv('CORS_ORIGINS',
                        'http://localhost:5173,http://127.0.0.1:5173,https://tweeq-ruby.vercel.app').split(',')
                        if v.strip() and v.strip() != '*'],
-                   allow_methods=['GET', 'POST', 'DELETE'], allow_headers=['Content-Type', 'Authorization', 'X-Visitor-Session'])
+                   allow_methods=['GET', 'POST', 'DELETE'], allow_headers=['Content-Type', 'Authorization', 'X-Visitor-Session', 'X-Owner-Mode'])
 DATA = ROOT / 'audio'
 MAX_UPLOAD = 25 * 1024 * 1024
 
@@ -46,7 +46,11 @@ def require_demo_access(authorization: str | None = Header(default=None)):
 
 
 async def require_ai_access(request: Request):
-    if public_usage.mode() == 'demo':
+    if owner_access.requested(request):
+        owner_access.authenticate(request)
+        owner_access.enabled()
+        access = 'owner'
+    elif public_usage.mode() == 'demo':
         require_demo_access(request.headers.get('authorization'))
         access = 'demo'
     else:
@@ -62,6 +66,9 @@ async def require_ai_access(request: Request):
 @app.post('/api/public/session')
 async def public_session(request: Request, response: Response):
     response.headers['Cache-Control'] = 'no-store'
+    if owner_access.requested(request):
+        owner_access.authenticate(request)
+        return await owner_access.status()
     if public_usage.mode() != 'public':
         return {'mode': 'demo'}
     token = secrets.token_urlsafe(32)
@@ -72,9 +79,19 @@ async def public_session(request: Request, response: Response):
 @app.get('/api/public/usage')
 async def public_usage_status(request: Request, response: Response):
     response.headers['Cache-Control'] = 'no-store'
+    if owner_access.requested(request):
+        owner_access.authenticate(request)
+        return await owner_access.status()
     if public_usage.mode() != 'public':
         return {'mode': 'demo'}
     return await public_usage.evaluate('status', request.headers.get('x-visitor-session', ''), public_usage.ip_key(request))
+
+
+@app.get('/api/owner/status')
+async def owner_status(request: Request, response: Response):
+    response.headers['Cache-Control'] = 'no-store'
+    owner_access.authenticate(request)
+    return {**(await owner_access.status()), 'public_diagnostics': await owner_access.public_diagnostics(request)}
 
 
 @app.exception_handler(RequestValidationError)
